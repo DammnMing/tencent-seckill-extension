@@ -516,25 +516,115 @@
     }
   }
 
-  // ---------- 4. 核心抢购引擎（连续浮点令牌桶 + JS 定时发车 + 地域防抖）----------
+  function createSafeTicker() {
+    let worker = null;
+    let cbMap = new Map();
+    let seq = 0;
+    try {
+      if (typeof Worker === "function" && typeof Blob === "function" && typeof URL !== "undefined" && URL.createObjectURL) {
+        const src = `
+          const timers = new Map();
+          self.onmessage = (e) => {
+            const { cmd, id, ms } = e.data || {};
+            if (cmd === 'set') {
+              const t = setTimeout(() => { timers.delete(id); self.postMessage({ id }); }, Math.max(0, ms || 0));
+              timers.set(id, t);
+            } else if (cmd === 'clear') {
+              const t = timers.get(id);
+              if (t !== undefined) { clearTimeout(t); timers.delete(id); }
+            }
+          };
+        `;
+        const blobUrl = URL.createObjectURL(new Blob([src], { type: "application/javascript" }));
+        worker = new Worker(blobUrl);
+        worker.onmessage = (e) => {
+          const id = e.data && e.data.id;
+          const fn = cbMap.get(id);
+          if (fn) {
+            cbMap.delete(id);
+            fn();
+          }
+        };
+        worker.onerror = () => {
+          worker = null;
+        };
+      }
+    } catch (_) {
+      worker = null;
+    }
+
+    return {
+      isWorker: () => Boolean(worker),
+      after(fn, ms) {
+        if (worker) {
+          const id = ++seq;
+          cbMap.set(id, fn);
+          worker.postMessage({ cmd: "set", id, ms });
+          return { w: true, id };
+        }
+        return { w: false, id: setTimeout(fn, Math.max(0, ms || 0)) };
+      },
+      clear(handle) {
+        if (!handle) return;
+        if (handle.w && worker) {
+          cbMap.delete(handle.id);
+          try {
+            worker.postMessage({ cmd: "clear", id: handle.id });
+          } catch (_) {}
+        } else if (!handle.w) {
+          clearTimeout(handle.id);
+        }
+      },
+      dispose() {
+        cbMap.clear();
+        if (worker) {
+          try {
+            worker.terminate();
+          } catch (_) {}
+          worker = null;
+        }
+      },
+    };
+  }
+
+  // ---------- 4. 核心抢购引擎（连续浮点令牌桶 + Web Worker 防降频发车 + 地域防抖）----------
   function createFireEngine() {
     let st = null;
     let pumpTimer = null;
     let monitorTimer = null;
+    let ticker = null;
     let activeRun = false;
+
+    function ensureTicker() {
+      if (!ticker) ticker = createSafeTicker();
+      return ticker;
+    }
 
     function makeRegion() {
       return { sent: 0, done: 0, last: null, sold: false, sold_hits: 0, sold_at: null, codes: {} };
     }
 
     function stopTimers() {
-      if (pumpTimer !== null) {
-        clearTimeout(pumpTimer);
-        pumpTimer = null;
-      }
-      if (monitorTimer !== null) {
-        clearTimeout(monitorTimer);
-        monitorTimer = null;
+      if (ticker) {
+        if (pumpTimer !== null) {
+          ticker.clear(pumpTimer);
+          pumpTimer = null;
+        }
+        if (monitorTimer !== null) {
+          ticker.clear(monitorTimer);
+          monitorTimer = null;
+        }
+        ticker.dispose();
+        ticker = null;
+      } else {
+        if (pumpTimer !== null) {
+          clearTimeout(pumpTimer);
+          pumpTimer = null;
+        }
+        if (monitorTimer !== null) {
+          clearTimeout(monitorTimer);
+          monitorTimer = null;
+        }
       }
     }
 
@@ -604,7 +694,8 @@
       if (params.stop) {
         st.stopped = true;
         if (pumpTimer !== null) {
-          clearTimeout(pumpTimer);
+          if (ticker) ticker.clear(pumpTimer);
+          else clearTimeout(pumpTimer);
           pumpTimer = null;
         }
       }
@@ -798,6 +889,7 @@
 
     function startPump() {
       if (pumpTimer !== null || !st || st.stopped || st.hit || st.fatal) return;
+      const tk = ensureTicker();
       const tick = () => {
         pumpTimer = null;
         if (!st || !st.cfg || st.stopped || st.hit || st.fatal) return;
@@ -808,9 +900,9 @@
         if (rMs > 0 && st.tokens < 1) {
           delay = Math.max(1, Math.ceil((1 - st.tokens) * rMs));
         }
-        pumpTimer = setTimeout(tick, delay);
+        pumpTimer = tk.after(tick, delay);
       };
-      pumpTimer = setTimeout(tick, 1);
+      pumpTimer = tk.after(tick, 1);
     }
 
     function stopRun() {
@@ -906,6 +998,11 @@
         onLog(`!! 对表实测网络往返 ${Math.round(netRttMs)}ms 偏慢，建议排查代理/线路`);
       }
 
+      const tk = ensureTicker();
+      const isHidden = typeof document !== "undefined" && Boolean(document.hidden);
+      onLog(
+        `计时器模式：${tk.isWorker() ? "独立后台线程(防降频)" : "普通定时器"} · 页面${isHidden ? "在后台(建议切到前台)" : "在前台"}`
+      );
       if (!ramped) {
         onLog(
           `距开窗 ${openInSec.toFixed(1)}s，先每 200ms 一条只读探针（preview=1）保持连接` +
@@ -933,7 +1030,12 @@
           if (!activeRun || !st) return resolve();
           const now = perfNow();
 
-          if (!ramped) {
+          const tk = ensureTicker();
+      const isHidden = typeof document !== "undefined" && Boolean(document.hidden);
+      onLog(
+        `计时器模式：${tk.isWorker() ? "独立后台线程(防降频)" : "普通定时器"} · 页面${isHidden ? "在后台(建议切到前台)" : "在前台"}`
+      );
+      if (!ramped) {
             const pDts = snap.probe_dts || [];
             const probeRtt = pDts.length ? median(pDts) : snap.rtt;
             const rttForTiming = hasNetRtt ? netRttMs : probeRtt;
@@ -1116,9 +1218,9 @@
 
           if (runEnd !== null && now >= runEnd) return resolve();
           const waitNext = ramped ? pollMs : Math.min(200, Math.max(5, rampAt - perfNow()));
-          monitorTimer = setTimeout(loop, waitNext);
+          monitorTimer = ensureTicker().after(loop, waitNext);
         };
-        monitorTimer = setTimeout(loop, ramped ? pollMs : 5);
+        monitorTimer = ensureTicker().after(loop, ramped ? pollMs : 5);
       });
 
       // 收尾：停发并等待在途回包（对齐 timeoutMs）
@@ -1126,7 +1228,8 @@
         params.stop = true;
         params.poll_only = true;
         if (pumpTimer !== null) {
-          clearTimeout(pumpTimer);
+          if (ticker) ticker.clear(pumpTimer);
+          else clearTimeout(pumpTimer);
           pumpTimer = null;
         }
         const drainEnd = perfNow() + Math.max(2500, timeoutMs);

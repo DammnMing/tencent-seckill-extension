@@ -598,6 +598,18 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         sendResponse({ ok: true });
         break;
       }
+      case "ENSURE_FOREGROUND": {
+        if (sender && sender.tab && sender.tab.id) {
+          try {
+            await chrome.windows.update(sender.tab.windowId, { focused: true });
+          } catch (_) {}
+          try {
+            await chrome.tabs.update(sender.tab.id, { active: true });
+          } catch (_) {}
+        }
+        sendResponse({ ok: true });
+        break;
+      }
       case "EXPORT_LOGS":
         sendResponse({ ok: true, text: await buildDiagnosticExport() });
         break;

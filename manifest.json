@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "腾讯云服务器抢购助手",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "腾讯云轻量应用服务器（4核4G3M 38元/年）定时对时与自动抢购助手，纯浏览器 MV3 独立运行。",
   "permissions": [
     "alarms",

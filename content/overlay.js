@@ -364,6 +364,15 @@
     return { ok: false };
   }
 
+  document.addEventListener("visibilitychange", () => {
+    if (!runActive) return;
+    if (document.hidden) {
+      pushLog("!! 警告：活动页被切到后台或浏览器被最小化（已启用防降频保护，但仍建议保持可见）");
+    } else {
+      pushLog("活动页已回到前台");
+    }
+  });
+
   async function runFlow({ config, targetMs, sessionKey, dryRun = false }) {
     if (runActive) {
       await stopRunner("收到新任务，停止上一任务");
@@ -400,6 +409,7 @@
 
       pushLog("正在对时（/dianshi/get-now ×7）...");
       const syncRes = await callMain("SYNC_TIME", { samples: 7 }, 15000);
+      let lastSyncAt = Date.now();
       let offsetMs = (syncRes.data && syncRes.data.offsetMs) || 0;
       let netRttMs = (syncRes.data && typeof syncRes.data.bestRtt === "number")
         ? syncRes.data.bestRtt
@@ -427,6 +437,7 @@
       reportStatus("waiting");
       let warmedUp = false;
       let resynced = false;
+      let refocused = false;
 
       while (!runAbort) {
         const srvNow = Date.now() + offsetMs;
@@ -440,15 +451,26 @@
         }
         if (remaining <= 180_000 && remaining > WARMUP_MS && !resynced) {
           resynced = true;
-          pushLog("剩余不足 3 分钟，重新对时并刷新场次...");
-          const s2 = await callMain("SYNC_TIME", { samples: 7 }, 15000);
-          if (s2 && s2.data) {
-            offsetMs = s2.data.offsetMs || offsetMs;
-            if (typeof s2.data.bestRtt === "number") netRttMs = s2.data.bestRtt;
+          if (Date.now() - lastSyncAt > 60_000) {
+            pushLog("剩余不足 3 分钟，重新对时并刷新场次...");
+            const s2 = await callMain("SYNC_TIME", { samples: 7 }, 15000);
+            if (s2 && s2.data) {
+              lastSyncAt = Date.now();
+              offsetMs = s2.data.offsetMs || offsetMs;
+              if (typeof s2.data.bestRtt === "number") netRttMs = s2.data.bestRtt;
+            }
+            const d2 = await callMain("DISCOVER", { regionId: primaryRegion }, 20000);
+            if (d2 && d2.data && d2.data.goods) goods = d2.data.goods;
+          } else {
+            pushLog("刚对过表（1 分钟内），跳过重复对表");
           }
-          const d2 = await callMain("DISCOVER", { regionId: primaryRegion }, 20000);
-          if (d2 && d2.data && d2.data.goods) goods = d2.data.goods;
           continue;
+        }
+        if (remaining <= 25_000 && !refocused) {
+          refocused = true;
+          try {
+            await chrome.runtime.sendMessage({ type: "ENSURE_FOREGROUND" });
+          } catch (_) {}
         }
         if (remaining <= WARMUP_MS && !warmedUp) {
           warmedUp = true;

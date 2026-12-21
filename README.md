@@ -1,4 +1,4 @@
-# 腾讯云服务器抢购助手（Chrome MV3 插件版 v1.0.3）
+# 腾讯云服务器抢购助手（Chrome MV3 插件版 v1.0.4）
 
 纯浏览器独立运行，无需安装 Python 或 Playwright，直接复用当前 Chrome 登录态。
 
@@ -34,9 +34,9 @@
 - `popup/`：工具栏快捷控制面板
 - `icons/`：插件图标
 
-## 直接下载（便携版 v1.0.3）
+## 直接下载（便携版 v1.0.4）
 
-- [点击直接下载 tencent-seckill-extension-v1.0.3.zip](https://github.com/DammnMing/tencent-seckill-extension/releases/download/v1.0.3/tencent-seckill-extension-v1.0.3.zip)
+- [点击直接下载 tencent-seckill-extension-v1.0.4.zip](https://github.com/DammnMing/tencent-seckill-extension/releases/download/v1.0.4/tencent-seckill-extension-v1.0.4.zip)
 
 ## 海报预览
 
