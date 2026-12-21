@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>腾讯云服务器抢购助手</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <header class="header">
+    <div>
+      <div class="title">腾讯云服务器抢购助手</div>
+      <div class="subtitle">轻量 4核4G3M · 38元/年 · MV3</div>
+    </div>
+    <span class="badge idle" id="statusBadge">空闲</span>
+  </header>
+
+  <section class="card">
+    <div class="row-between">
+      <div>
+        <div class="label">登录态（只读接口校验）</div>
+        <div class="login-text" id="loginText">检测中...</div>
+      </div>
+      <div class="btn-group">
+        <button id="btnCheckLogin" class="btn sm">检测</button>
+        <button id="btnOpenPage" class="btn sm">活动页</button>
+      </div>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="field">
+      <label class="label" for="regionSelect">地域策略</label>
+      <select id="regionSelect">
+        <option value="rotate">三地轮动并发（上海/北京/广州，推荐）</option>
+        <option value="4">只抢上海</option>
+        <option value="8">只抢北京</option>
+        <option value="1">只抢广州</option>
+      </select>
+    </div>
+
+    <div class="field">
+      <label class="label" for="sessionSelect">场次选择（北京时间 UTC+8）</label>
+      <select id="sessionSelect">
+        <option value="auto">自动等待最近场次（10:00 / 15:00）</option>
+        <option value="10:00">10:00 场（推荐，35→64 / 突发3 / 10s）</option>
+        <option value="15:00">15:00 场（55 / 突发5 / 12s）</option>
+      </select>
+    </div>
+
+    <details class="advanced">
+      <summary>高级：活动页地址</summary>
+      <input id="activityUrl" type="url" placeholder="https://cloud.tencent.com/act/pro/..." />
+      <div class="hint">换活动页时改这里即可，商品 id 运行时自动发现。</div>
+    </details>
+
+    <div class="meta-line" id="targetInfo">当前未预约场次 · 限速 40 条/秒</div>
+  </section>
+
+  <div class="actions">
+    <button id="btnArm" class="btn primary">开始预约抢购</button>
+    <button id="btnCancel" class="btn danger hidden">停止 / 取消预约</button>
+  </div>
+
+  <div class="sub-actions three">
+    <button id="btnBlockToggle" class="btn sm block-btn off" title="屏蔽 image/media/font + 埋点域名（抢单时自动开启）">
+      <span class="dot off" id="blockDot"></span>
+      <span>屏蔽</span>
+      <span class="block-state" id="blockState">未启用</span>
+    </button>
+    <button id="btnTestToggle" class="btn sm">试单 (109元)</button>
+    <button id="btnExport" class="btn sm">导出日志</button>
+  </div>
+
+  <div class="dryrun-row">
+    <button id="btnDryRun" class="btn sm dryrun-btn">演练全流程（不下单 · 不影响正式预约）</button>
+  </div>
+
+  <section class="card confirm-box hidden" id="testBox">
+    <div class="warn">使用 109 元专区商品单发 1 条真实下单（不付款），测完请立即去控制台取消，否则会占用新用户资格！</div>
+    <div class="row-gap">
+      <input id="testConfirmInput" type="text" placeholder="输入 YES 确认" />
+      <button id="btnTestSend" class="btn danger sm">确认发送</button>
+    </div>
+    <div class="test-result" id="testResult"></div>
+  </section>
+
+  <section class="card">
+    <div class="row-between mb4">
+      <span class="label">最近日志</span>
+      <span class="muted" id="statsMini"></span>
+    </div>
+    <pre class="log-box" id="logBox">暂无日志</pre>
+  </section>
+
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

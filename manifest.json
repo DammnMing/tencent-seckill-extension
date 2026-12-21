@@ -1,0 +1,57 @@
+{
+  "manifest_version": 3,
+  "name": "腾讯云服务器抢购助手",
+  "version": "1.0.3",
+  "description": "腾讯云轻量应用服务器（4核4G3M 38元/年）定时对时与自动抢购助手，纯浏览器 MV3 独立运行。",
+  "permissions": [
+    "alarms",
+    "cookies",
+    "storage",
+    "tabs",
+    "declarativeNetRequest"
+  ],
+  "host_permissions": [
+    "https://cloud.tencent.com/*",
+    "https://act-api.cloud.tencent.com/*"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_popup": "popup/popup.html",
+    "default_title": "腾讯云服务器抢购助手",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://cloud.tencent.com/act/pro/*"
+      ],
+      "js": [
+        "page/main_world.js"
+      ],
+      "world": "MAIN",
+      "run_at": "document_start"
+    },
+    {
+      "matches": [
+        "https://cloud.tencent.com/act/pro/*"
+      ],
+      "js": [
+        "content/overlay.js"
+      ],
+      "world": "ISOLATED",
+      "run_at": "document_idle"
+    }
+  ]
+}
