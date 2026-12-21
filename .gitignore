@@ -1,0 +1,13 @@
+﻿*.log
+*.bak
+*.tmp
+*.pem
+*.crx
+.state.json
+config.json
+.env
+.env.*
+node_modules/
+dist/
+.DS_Store
+Thumbs.db

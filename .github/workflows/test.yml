@@ -1,0 +1,25 @@
+﻿name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  unit-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Syntax check
+        run: |
+          node --check background.js
+          node --check page/main_world.js
+          node --check content/overlay.js
+          node --check popup/popup.js
+          node --check shared/constants.js
+          node --check shared/utils.js
+      - name: Run unit tests
+        run: node --test tests/run_tests.mjs

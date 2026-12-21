@@ -1,12 +1,19 @@
-# 腾讯云服务器抢购助手（Chrome MV3 插件版 v1.0.4）
+﻿# 腾讯云服务器抢购助手（Chrome MV3 插件版 v1.0.4）
 
 纯浏览器独立运行，无需安装 Python 或 Playwright，直接复用当前 Chrome 登录态。
 
+**欢迎大家 Fork 并提交 PR！** 维护者平时上班时间有限，非常欢迎一起补充其他网站的抢单适配与优化，详见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+
+## 直接下载
+
+- **v1.0.4 便携版（推荐）**：[点击直接下载 tencent-seckill-extension-v1.0.4.zip](https://github.com/DammnMing/tencent-seckill-extension/releases/download/v1.0.4/tencent-seckill-extension-v1.0.4.zip)
+- 全部版本：[Releases](https://github.com/DammnMing/tencent-seckill-extension/releases)
+
 ## 3 步安装（解压即用）
 
-1. 将压缩包解压到一个固定目录（不要删，也不要放在临时目录）。
+1. 将压缩包解压到一个固定目录（使用期间请勿删除或移动）。
 2. 打开 Chrome，地址栏输入 `chrome://extensions`，开启右上角 **开发者模式**。
-3. 点击 **加载已解压的扩展程序**，选择包含 `manifest.json` 的这个文件夹即可。
+3. 点击 **加载已解压的扩展程序**，选择包含 `manifest.json` 的文件夹即可。
 
 （可选）点浏览器右上角拼图图标，把这个插件固定到工具栏。
 
@@ -20,24 +27,42 @@
    - **试单 (109元)**：输入 `YES` 后单发 1 条真实下单验证资格与建单权限。**测完请立刻去控制台取消订单！**
 4. 点击 **开始预约抢购**：
    - 开抢前 3 分钟自动打开/切到并刷新活动页；面板会直接显示 `闹钟正常 09:57:00`；
+   - 开抢前 25 秒自动拉回前台，内置独立后台计时线程防止 Chrome 省电降速；
    - 浏览器重启或重载插件时，会自动检查闹钟是否丢失并补建；
    - 抢购期间保持浏览器打开、电脑不要休眠即可。
-5. **导出日志**：插件弹窗和活动页右下角悬浮面板都能一键导出包含版本号、闹钟列表、屏蔽规则和运行记录的诊断日志。
+5. **导出日志**：插件弹窗和活动页右下角悬浮面板都能一键导出诊断日志（**对外发 Issue 时请先删除订单号、账号等个人隐私信息**）。
+
+## 本地开发与测试
+
+```bash
+node --test tests/run_tests.mjs
+```
 
 ## 目录说明
 
-- `manifest.json`：扩展清单（v1.0.3）
+- `manifest.json`：扩展清单（v1.0.4）
 - `background.js`：后台定时唤醒、闹钟自检、屏蔽规则、只读登录校验与试单
 - `shared/`：配置常量与公共计算工具（含 UTC+8 场次计算、对时提前量、屏蔽规则）
-- `page/main_world.js`：网页内对时、查场次、预检及发车核心
+- `page/main_world.js`：网页内对时、查场次、预检、防降频独立计时与发车核心
 - `content/overlay.js`：活动页右下角悬浮状态条与倒计时调度
 - `popup/`：工具栏快捷控制面板
+- `tests/`：Node 零依赖单元测试
 - `icons/`：插件图标
-
-## 直接下载（便携版 v1.0.4）
-
-- [点击直接下载 tencent-seckill-extension-v1.0.4.zip](https://github.com/DammnMing/tencent-seckill-extension/releases/download/v1.0.4/tencent-seckill-extension-v1.0.4.zip)
 
 ## 海报预览
 
 ![使用说明海报](poster.png)
+
+## 致谢
+
+核心抢购策略与返回码经验参考自开源项目 [djs-91/tencent-server-seckill](https://github.com/djs-91/tencent-server-seckill)（MIT License）。
+
+## 隐私与免责声明
+
+- 本扩展**仅在你的浏览器本地运行**，不会将 Cookie、登录态或账号信息上传到任何第三方服务器。
+- 贴日志或截图提 Issue/PR 时，请务必先脱敏个人订单号与账号信息。
+- 仅供个人学习与研究使用。自动化抢购可能违反平台活动规则，风险由使用者自行承担。
+
+## License
+
+[MIT](LICENSE)
