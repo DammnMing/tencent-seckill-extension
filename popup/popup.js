@@ -2,16 +2,17 @@ import { formatCnTime } from "../shared/utils.js";
 
 const STATUS_LABELS = {
   idle: "空闲",
-  armed: "已预约",
+  armed: "已预约", manual:"手动购买",
   preparing: "准备中",
   waiting: "等待开抢",
   firing: "抢购中",
   success: "抢购成功",
-  failed: "未抢到",
+  failed: "已结束", verify: "待核验",
 };
 
 const $ = (id) => document.getElementById(id);
 
+let shownTarget;
 let currentConfig = null;
 let currentBlock = null;
 let pollTimer = null;
@@ -51,17 +52,34 @@ function renderBlockButton(block) {
   }
 }
 
-function renderState({ config, task, dryRun, alarms, block, logs }) {
+function renderState({ config, task, dryRun, alarms, block, logs, record, running }) {
   if (config) {
     currentConfig = config;
-    const regionVal = config.rotate ? "rotate" : String(config.regionId || 8);
+    const locked = ["armed","preparing","waiting","firing"].includes(task?.status);
+    if (locked && task.snapshot) config = task.snapshot;
+    for (const id of ["regionSelect","sessionSelect","mode","activityUrl"]) $(id).disabled=locked;
+    if (document.activeElement !== $("mode")) $("mode").value=config.manualOnly ? "manual" : "auto";
+    const regionVal = config.rotate ? (config.regionId === 4 ? "rotate" : "rotate" + config.regionId) : String(config.regionId || 8);
     if (document.activeElement !== $("regionSelect")) $("regionSelect").value = regionVal;
     if (document.activeElement !== $("sessionSelect")) $("sessionSelect").value = config.sessionMode || "auto";
     if (document.activeElement !== $("activityUrl")) $("activityUrl").value = config.activityUrl || "";
   }
   renderBlockButton(block);
 
-  const st = (task && task.status) || "idle";
+  const check = record && !running && !record.checked && ["pending","verify"].includes(record.status);
+  const interrupted = !running && record?.status === "waiting" && record.targetMs === task?.targetMs;
+  const st = check ? "verify" : interrupted ? "failed" : task?.status || "idle";
+  shownTarget = record?.targetMs;
+  $("summary").classList.toggle("hidden", !record);
+  $("verify").classList.toggle("hidden", !check);
+  if (record) {
+    const detail = check ? "请核验订单" : interrupted ? "调度中断" : record.reason;
+    $("outcome").textContent = formatCnTime(record.targetMs) + " · " + detail +
+      " · 剩余次数 " + (3 - record.attempts.length) + (record.checked ? " · 已核验 " + record.checked : "");
+  }
+  $("btnArm").disabled = Boolean(check || running);
+  if (check || running) $("btnTestSend").disabled = true;
+  else if ($("testResult").textContent !== "正在发送 1 条试单请求...") $("btnTestSend").disabled = false;
   const badge = $("statusBadge");
   badge.textContent = STATUS_LABELS[st] || st;
   badge.className = `badge ${st}`;
@@ -84,7 +102,7 @@ function renderState({ config, task, dryRun, alarms, block, logs }) {
     dryBtn.disabled = true;
   } else {
     dryBtn.textContent = "演练全流程（不下单 · 不影响正式预约）";
-    dryBtn.disabled = false;
+    dryBtn.disabled = Boolean(check || running);
   }
 
   if (task && task.targetMs && active) {
@@ -99,7 +117,7 @@ function renderState({ config, task, dryRun, alarms, block, logs }) {
     $("targetInfo").textContent =
       `目标 ${formatCnTime(task.targetMs, false)} · 剩 ${pad(hh)}:${pad(mm)}:${pad(ss)} · ${alarmTxt}`;
   } else {
-    $("targetInfo").textContent = "限速 40 条/秒 · 开抢前 3 分钟自动打开/聚焦活动页";
+    $("targetInfo").textContent = "每场最多 3 次，限流即停 · 开抢前 3 分钟自动打开/聚焦活动页";
   }
 
   if (task && task.stats && (task.stats.fired || task.stats.inflight)) {
@@ -154,8 +172,9 @@ async function checkLogin() {
 async function persistConfigFromUI() {
   const rv = $("regionSelect").value;
   const patch = {
-    rotate: rv === "rotate",
-    regionId: rv === "rotate" ? (currentConfig ? currentConfig.regionId : 8) : Number(rv),
+    manualOnly: $("mode").value === "manual",
+    rotate: rv.startsWith("rotate"),
+    regionId: Number(rv.replace("rotate", "") || 4),
     sessionMode: $("sessionSelect").value,
   };
   const urlVal = $("activityUrl").value.trim();
@@ -163,15 +182,31 @@ async function persistConfigFromUI() {
     patch.activityUrl = urlVal;
   }
   const res = await send({ type: "SAVE_CONFIG", config: patch });
-  if (res && res.ok) currentConfig = res.config;
+  if (!res?.ok) throw Error("设置保存失败");
+  currentConfig = res.config;
 }
 
+$("mode").addEventListener("change", persistConfigFromUI);
 $("regionSelect").addEventListener("change", persistConfigFromUI);
 $("sessionSelect").addEventListener("change", persistConfigFromUI);
 $("activityUrl").addEventListener("change", persistConfigFromUI);
 
+$("notify").addEventListener("click",async()=>{
+  const enabled=await chrome.permissions.request({permissions:["notifications"]});
+  $("notify").textContent=enabled ? "结果通知已开启" : "未授权，使用页面提示";
+});
 $("btnCheckLogin").addEventListener("click", checkLogin);
 $("btnOpenPage").addEventListener("click", () => send({ type: "OPEN_ACTIVITY" }));
+
+for (const [id,result] of [["found","建单"],["absent","无订单"]]) {
+  $(id).addEventListener("click", async () => {
+    const targetMs = shownTarget;
+    if (!confirm("已在控制台核实本场" + result + "？")) return;
+    const res = await send({type:"CHECKED", targetMs, result});
+    if (!res.ok) alert(res.error);
+    await refreshState();
+  });
+}
 
 $("btnArm").addEventListener("click", async () => {
   await persistConfigFromUI();
@@ -179,6 +214,7 @@ $("btnArm").addEventListener("click", async () => {
   try {
     const res = await send({ type: "ARM_TASK" });
     if (res && res.ok) await refreshState();
+    else alert(res?.error || "操作未完成");
   } finally {
     $("btnArm").disabled = false;
   }
@@ -205,7 +241,7 @@ $("btnExport").addEventListener("click", async () => {
     "=== POPUP 快照 ===",
     `扩展版本: ${chrome.runtime.getManifest ? chrome.runtime.getManifest().version : "unknown"}`,
     `UI 屏蔽状态: ${JSON.stringify(currentBlock)}`,
-    `UI 配置: ${JSON.stringify(currentConfig)}`,
+
     ...(popupDiag.length ? ["=== POPUP 事件 ===", ...popupDiag] : []),
     "",
   ].join("\n");

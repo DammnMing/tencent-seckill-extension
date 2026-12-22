@@ -1,5 +1,5 @@
 // 运行在活动页 ISOLATED world：
-// 1. 负责活动页内的倒计时调度（T-20s 预检预热、T-15s 静默等待、T-2s 调用 MAIN world 发车）
+// 1. 负责活动页内的倒计时调度（T-20s 预检、T-15s 静默等待、静默期开始时交给后台调度）
 // 2. 右下角 Shadow DOM 悬浮状态条（不污染页面样式）
 // 3. 与 background.js 双向同步状态与日志
 
@@ -12,16 +12,8 @@
   const MAIN_SRC = "TC_SECKILL_MAIN";
   const REGION_NAMES = { 4: "上海", 8: "北京", 1: "广州" };
   const DEFAULT_REGIONS = [4, 8, 1];
-  const ADVANCE_MS = -2000;
   const WARMUP_MS = 20_000;
   const QUIET_MS = 15_000;
-  const NO_RETRY_CODES = new Set([1100106, 1100107, 1100109, 1100136, 1100202, 600026]);
-  const SESSION_PROFILES = {
-    "10:00": { poll_ms: 25, duration: 10, cap_start: 35, cap_max: 64, timeout_ms: 2000, rate_ms: 25, burst: 3 },
-    "15:00": { poll_ms: 25, duration: 12, cap_start: 55, cap_max: 55, timeout_ms: 3000, rate_ms: 25, burst: 5 },
-  };
-  const DEFAULT_PROFILE = { poll_ms: 25, duration: 10, cap_start: 30, cap_max: 64, timeout_ms: 2000, rate_ms: 25, burst: 3 };
-
   let rpcSeq = 0;
   const pendingRpc = new Map();
   let runActive = false;
@@ -29,7 +21,8 @@
   let runDry = false;
   let uiExpanded = false;
   let uiStatus = "idle"; // idle | preparing | waiting | firing | success | failed
-  let uiTargetMs = null;
+  let taskId, visibility, startClock;
+  let uiTargetMs = null, uiOffset = 0;
   let uiSessionKey = "";
   let uiStats = { fired: 0, done: 0, inflight: 0, cap: 0, rtt: null, regions: {} };
   const uiLogs = [];
@@ -64,7 +57,7 @@
         status,
         dryRun: runDry,
         stats: uiStats,
-        targetMs: uiTargetMs,
+        targetMs: uiTargetMs, taskId,
         sessionKey: uiSessionKey,
         ...extra,
       });
@@ -95,48 +88,6 @@
         item.resolve(msg);
       }
       return;
-    }
-    if (msg.kind === "LOG" && msg.msg) {
-      pushLog(msg.msg);
-      return;
-    }
-    if (msg.kind === "PROGRESS") {
-      uiStats = {
-        fired: msg.fired || 0,
-        done: msg.done || 0,
-        inflight: msg.inflight || 0,
-        cap: msg.cap || 0,
-        rtt: msg.rtt || null,
-        regions: msg.regions || {},
-      };
-      renderOverlay();
-      try {
-        chrome.runtime.sendMessage({
-          type: "RUNNER_EVENT",
-          kind: "PROGRESS",
-          dryRun: runDry,
-          status: uiStatus,
-          stats: uiStats,
-        });
-      } catch (_) {}
-      return;
-    }
-    if (msg.kind === "DONE") {
-      runActive = false;
-      const ok = Boolean(msg.success);
-      if (runDry) {
-        reportStatus("idle", { result: msg });
-        pushLog(`【演练完成】全程只读预检（preview=1），共发 ${msg.fired || 0} 条，正式预约不受影响！`);
-      } else {
-        reportStatus(ok ? "success" : "failed", { result: msg });
-        if (ok) {
-          const ord = msg.hit && msg.hit.data && msg.hit.data.deal_names ? msg.hit.data.deal_names[0] : "?";
-          pushLog(`🎉 抢购成功！订单号 ${ord}，请 1 小时内前往控制台付款。`);
-        } else {
-          pushLog(`本场未抢到（共发出 ${msg.fired || 0} 条）。`);
-        }
-      }
-      runDry = false;
     }
   });
 
@@ -226,6 +177,9 @@
           </div>
         </div>
         <div class="body">
+          <div id="notice" role="status" style="color:#fde68a;line-height:1.6;margin-bottom:6px"></div>
+          <a id="orders" hidden style="color:#7dd3fc" target="_blank" rel="noopener" href="https://console.cloud.tencent.com/expense/order">核对全部订单及待支付订单</a>
+          <button id="locate">定位活动商品</button>
           <div class="grid">
             <div class="stat"><div class="k">已发 / 完成</div><div class="v" id="stFired">0 / 0</div></div>
             <div class="stat"><div class="k">在途 / 上限</div><div class="v" id="stInflight">0 / 0</div></div>
@@ -249,11 +203,30 @@
     uiExpanded = false;
     renderOverlay();
   });
-  $("btnStop").addEventListener("click", () => {
-    stopRunner("用户手动停止");
-    try {
-      chrome.runtime.sendMessage({ type: "CANCEL_TASK" });
-    } catch (_) {}
+  function notice(text, orders = false) {
+    $("notice").textContent = text;
+    $("orders").hidden = !orders;
+    uiExpanded = true;
+    renderOverlay();
+  }
+  $("locate").addEventListener("click", () => {
+    const card = [...document.querySelectorAll("section,article,div")].reverse().find(el=>{
+      const text = el.innerText || "";
+      return text.length < 700 && /4核.*4G/.test(text) && /38\s*元/.test(text);
+    });
+    if (card) card.scrollIntoView({block:"center"});
+    else notice("请在本页「限时秒杀」区域核对 38 元商品", !$("orders").hidden);
+  });
+  $("btnStop").addEventListener("click", async () => {
+    if (!runActive) return;
+    const dry = runDry;
+    runAbort = true;
+    notice("正在确认停止状态，请勿重复提交");
+    const res = await chrome.runtime.sendMessage({type:dry ? "STOP_PRACTICE" : "TAKE_OVER",
+      taskId, targetMs:uiTargetMs}).catch(()=>null);
+    if (!res?.ok) return notice("未确认停止，请先检查扩展与订单",true);
+    if (!res.busy) { runActive = false; uiStatus = dry ? "idle" : "manual"; }
+    notice(res.reason, Boolean(res.busy));
   });
   $("btnExport").addEventListener("click", async () => {
     let text = uiLogs.join("\n") + "\n";
@@ -276,7 +249,7 @@
     waiting: "等待开抢",
     firing: "抢购中",
     success: "抢购成功",
-    failed: "未抢到",
+    manual: "手动购买", failed: "已结束", verify: "待核验",
   };
 
   function formatRemain(ms) {
@@ -298,7 +271,7 @@
     $("panelDot").className = `dot ${uiStatus}`;
 
     const rem = uiTargetMs && (uiStatus === "waiting" || uiStatus === "preparing")
-      ? formatRemain(uiTargetMs - Date.now())
+      ? formatRemain(uiTargetMs - Date.now() - uiOffset)
       : "";
     $("pillText").textContent = rem
       ? `${runDry ? "演练" : STATUS_LABEL[uiStatus]} · ${rem}`
@@ -344,9 +317,6 @@
   async function stopRunner(reason) {
     runAbort = true;
     runActive = false;
-    try {
-      await callMain("STOP_PURCHASE", {}, 3000);
-    } catch (_) {}
     if (reason) pushLog(reason);
     if (uiStatus === "preparing" || uiStatus === "waiting" || uiStatus === "firing") {
       reportStatus("idle");
@@ -366,29 +336,35 @@
 
   document.addEventListener("visibilitychange", () => {
     if (!runActive) return;
+    visibility.push({at:Date.now(),visible:!document.hidden});
+    if (visibility.length > 30) visibility.shift();
     if (document.hidden) {
-      pushLog("!! 警告：活动页被切到后台或浏览器被最小化（已启用防降频保护，但仍建议保持可见）");
+      pushLog("!! 警告：活动页被切到后台或浏览器被最小化（可能影响调度，建议保持可见）");
     } else {
       pushLog("活动页已回到前台");
     }
   });
 
-  async function runFlow({ config, targetMs, sessionKey, dryRun = false }) {
-    if (runActive) {
-      await stopRunner("收到新任务，停止上一任务");
-    }
+  async function runFlow({ config, targetMs, sessionKey, dryRun = false, id }) {
+    if (runActive) return;
+    taskId = id;
+    visibility = [{at:Date.now(),visible:!document.hidden}];
+    startClock = Date.now()-performance.now();
     runActive = true;
     runAbort = false;
     runDry = Boolean(dryRun);
     uiExpanded = true;
     uiTargetMs = targetMs;
+    uiOffset = 0;
     uiSessionKey = sessionKey || "";
     uiStats = { fired: 0, done: 0, inflight: 0, cap: 0, rtt: null, regions: {} };
     startCountdownUiTimer();
     reportStatus("preparing");
 
-    const regions = config.rotate ? DEFAULT_REGIONS.slice() : [Number(config.regionId || 8)];
+    const regions = [...new Set([Number(config.regionId || 8), ...(config.rotate ? DEFAULT_REGIONS : [])])];
     const primaryRegion = regions[0];
+    $("btnStop").textContent = dryRun ? "停止演练" : "停止并接管";
+    notice(dryRun ? "只读演练" : config.manualOnly ? "仅提醒 · 请在官网手动购买" : "自动预约 · 正在准备");
 
     try {
       // 确认 MAIN world 就绪
@@ -404,26 +380,30 @@
       if (csrf.ok) {
         pushLog(`CSRF token 已就绪（${csrf.len} 位）`);
       } else {
-        pushLog("!! 未捕获到 CSRF token，请确认已登录腾讯云活动页");
+        throw Error("未确认登录，请检查腾讯云活动页");
       }
 
-      pushLog("正在对时（/dianshi/get-now ×7）...");
-      const syncRes = await callMain("SYNC_TIME", { samples: 7 }, 15000);
-      let lastSyncAt = Date.now();
-      let offsetMs = (syncRes.data && syncRes.data.offsetMs) || 0;
-      let netRttMs = (syncRes.data && typeof syncRes.data.bestRtt === "number")
-        ? syncRes.data.bestRtt
-        : null;
-      pushLog(
-        `对时完成：偏移 ${offsetMs >= 0 ? "+" : ""}${offsetMs}ms（${(syncRes.data && syncRes.data.method) || "?"}` +
-          (netRttMs !== null ? `，最快往返 ${netRttMs}ms` : "") + "）"
-      );
+      const groups = [];
+      async function sample(n,budget) {
+        const reply = await callMain("SYNC_TIME",{samples:n,budget},budget+100).catch(()=>null);
+        const g = reply?.data || {ok:false,samples:[]};
+        groups.push(g);
+        pushLog("校时第" + groups.length + "轮 " + (g.ok ? g.offsetMs+"ms" : "不稳定") +
+          " 样本 " + JSON.stringify(g.samples || []));
+        return g;
+      }
+      let clock = await sample(4,12000);
       if (runAbort) return;
-
+      let offsetMs = clock.ok ? clock.offsetMs : 0;
+      uiOffset = offsetMs;
+      let precheckMs, quota;
+      const verified = [primaryRegion];
       pushLog("正在查询当前场次与商品 id...");
-      const discRes = await callMain("DISCOVER", { regionId: primaryRegion }, 20000);
+      const discRes = await callMain("DISCOVER", { regionId: primaryRegion, targetMs: dryRun ? null : targetMs }, 20000);
       const disc = discRes.data;
       let goods = disc.goods;
+      let session = disc.session;
+      if (!dryRun && (!disc.session || disc.fallback)) throw Error("未查到目标场次，禁止使用兜底商品");
       if (disc.session) {
         pushLog(`活动 ${goods.activity_id} | 场次 ${disc.session.start} ~ ${disc.session.end}`);
       } else {
@@ -433,7 +413,17 @@
         `商品 act_id=${goods.act_id}，价格=${goods.price && goods.price.real_cost != null ? (goods.price.real_cost / 100).toFixed(2) + "元" : "未知"}`
       );
       if (runAbort) return;
-
+      if (!dryRun && (goods.price?.real_cost !== 3800 || goods.act_id !== config.product?.act_id ||
+          goods.activity_id !== config.product?.activity_id || goods.type !== config.product?.type))
+        throw Error("商品或价格变化，请在官网核实");
+      if (!dryRun && !config.manualOnly && targetMs-Date.now()-offsetMs > 55000) {
+        await Promise.all(regions.slice(1).map(async regionId=>{
+          const r = await callMain("CHECK_REGION_PRICE",{goods,regionId},4000).catch(()=>null);
+          if (r?.data?.real_cost === 3800) verified.push(regionId);
+        }));
+      }
+      if (runAbort) return;
+      notice((dryRun ? "演练" : config.manualOnly ? "仅提醒" : "自动提交") + " · 4核4G 38元 · " + REGION_NAMES[primaryRegion]);
       reportStatus("waiting");
       let warmedUp = false;
       let resynced = false;
@@ -442,28 +432,22 @@
       while (!runAbort) {
         const srvNow = Date.now() + offsetMs;
         const remaining = targetMs - srvNow;
-        if (remaining <= QUIET_MS) {
+        if (remaining <= QUIET_MS && warmedUp) {
           pushLog(`最后 ${(remaining / 1000).toFixed(1)}s，进入静默等待`);
-          const fireLocalMs = targetMs + ADVANCE_MS - offsetMs;
+          if (!dryRun) break;
+          const fireLocalMs = targetMs - offsetMs;
           const gap = fireLocalMs - Date.now();
           if (gap > 0) await sleep(gap);
           break;
         }
-        if (remaining <= 180_000 && remaining > WARMUP_MS && !resynced) {
+        if (!resynced && remaining <= 45000 && remaining > 30500) {
           resynced = true;
-          if (Date.now() - lastSyncAt > 60_000) {
-            pushLog("剩余不足 3 分钟，重新对时并刷新场次...");
-            const s2 = await callMain("SYNC_TIME", { samples: 7 }, 15000);
-            if (s2 && s2.data) {
-              lastSyncAt = Date.now();
-              offsetMs = s2.data.offsetMs || offsetMs;
-              if (typeof s2.data.bestRtt === "number") netRttMs = s2.data.bestRtt;
-            }
-            const d2 = await callMain("DISCOVER", { regionId: primaryRegion }, 20000);
-            if (d2 && d2.data && d2.data.goods) goods = d2.data.goods;
-          } else {
-            pushLog("刚对过表（1 分钟内），跳过重复对表");
-          }
+          const next = await sample(3,Math.min(12000,remaining-30200));
+          if (runAbort) return;
+          if (next.ok && targetMs-Date.now()-offsetMs >= 30000) {
+            if (clock.ok && Math.abs(next.offsetMs-clock.offsetMs)>100) clock = {...clock,ok:false};
+            else { clock = next; offsetMs = uiOffset = next.offsetMs; }
+          } else pushLog("复校不可用，保留首轮判断");
           continue;
         }
         if (remaining <= 25_000 && !refocused) {
@@ -474,10 +458,16 @@
         }
         if (remaining <= WARMUP_MS && !warmedUp) {
           warmedUp = true;
-          pushLog("开抢前 20s，执行资格预检与连接预热...");
+          pushLog("执行资格预检...");
+          const before = performance.now();
           const qRes = await callMain("CHECK_QUALIFY", { goods, regions }, 10000);
+          precheckMs = Math.round(performance.now() - before);
           const q = qRes && qRes.data;
+          if (runAbort) return;
+          if (!dryRun && (!q?.ok || Number(q.user_available) !== 1 || Number(q.idcard_available) !== 1))
+            throw Error("资格未确认，停止提交");
           if (q && q.ok) {
+            quota = Object.fromEntries(regions.map(id=>[id,q.quota?.[id] ?? null]));
             pushLog(`资格预检：账号可买=${q.user_available} 实名可买=${q.idcard_available} 限购=${q.total_num}`);
             if (q.blocked && !runDry) {
               pushLog("★ 资格预检不通过，本场中止。");
@@ -491,31 +481,57 @@
           } else {
             pushLog(`资格预检跳过（${(q && q.error) || "未知"}）`);
           }
-          const wRes = await callMain("WARMUP", { goods }, 10000);
-          const probe = wRes && wRes.data;
-          if (probe && NO_RETRY_CODES.has(probe.code) && !runDry) {
-            pushLog(`预热命中不可重试码 code=${probe.code}（${probe.msg || ""}），本场中止。`);
-            runActive = false;
-            reportStatus("failed");
-            return;
-          }
-          pushLog(`预热完成（code=${probe ? probe.code : "?"}${probe && probe.msg ? ` | ${probe.msg}` : ""}）`);
           continue;
         }
         await sleep(Math.min(1000, Math.max(50, remaining - QUIET_MS)));
       }
       if (runAbort) return;
 
-      const openInSec = (targetMs - (Date.now() + offsetMs)) / 1000;
-      const profile = SESSION_PROFILES[sessionKey] || DEFAULT_PROFILE;
-      reportStatus("firing");
-      pushLog(
-        runDry
-          ? "【演练】进入模拟发车（全程 preview=1，5 条/秒，2 秒，绝不下单）"
-          : `本场档位（${sessionKey || "默认"}）：在途 ${profile.cap_start}→${profile.cap_max} / 首发 ${profile.burst} / 持续 ${profile.duration}s`
-      );
-      await callMain("START_PURCHASE", { goods, regions, profile, openInSec, netRttMs, dryRun: runDry }, 10000);
+      if (dryRun) {
+        pushLog("【演练】校时判断 " + (clock.ok ? "可用" : "不稳定，正式场将停止"));
+        const preview = await callMain("WARMUP", {goods}, 10000);
+        if (runAbort) return;
+        pushLog("【演练】只读预览 1 次，返回码 " + (preview.data?.code ?? "未知"));
+        runActive = false;
+        notice("演练结束 · 只读预览 " + (preview.data?.code ?? "未知") + (clock.ok ? " · 校时可用" : " · 请检查校时"));
+        reportStatus("idle");
+        runDry = false;
+        return;
+      }
+      if (!clock.ok || Math.abs(Date.now()-performance.now()-startClock)>100)
+        throw Error("校时不稳定，已停止自动提交，请查看官网");
+      if (config.manualOnly) {
+        notice("仅提醒 · 准备在本页手动购买");
+        while (!runAbort && Date.now()+offsetMs < targetMs)
+          await sleep(Math.min(250,targetMs-Date.now()-offsetMs));
+        if (runAbort) return;
+        runActive = false;
+        notice("已到开场时间，请在官网手动购买");
+        reportStatus("manual");
+        return;
+      }
+      const {spread,method,bestRtt:netRttMs} = clock;
+      uiOffset = offsetMs;
+      uiStatus = "waiting";
+      renderOverlay();
+      pushLog("转入后台等待开窗，页面" + (document.hidden ? "在后台" : "在前台") + "，对时离散度 " + spread + "ms");
+      const start = Date.parse(session?.start?.replace(" ", "T") + "+08:00");
+      const res = await chrome.runtime.sendMessage({type:"RUN_OFFICIAL", targetMs, start,
+        goods, taskId, verified, groups, visibility, method, precheckMs, quota, primary:primaryRegion, offset:offsetMs, spread, rtt:netRttMs, visible:!document.hidden});
+      if (!res?.ok) throw Error(res?.error || "后台无响应，请核验订单");
+      runActive = false;
+      uiStatus = res.record.status;
+      const attempts = res.record.attempts;
+      uiStats = res.stats;
+      for (const item of attempts) {
+        pushLog(`T+${item.sentMs}ms ${REGION_NAMES[item.region]} HTTP ${item.http ?? "-"} 业务码 ${item.code ?? "-"} 耗时 ${item.elapsedMs}ms`);
+      }
+      notice(res.record.reason + (uiStatus==="success" ? "，请在 60 分钟内核对并支付" :
+        uiStatus==="verify" ? "，核验前请勿重复提交" : "，请查看本页提示"), ["verify","success"].includes(uiStatus));
+      pushLog(res.record.reason);
     } catch (e) {
+      if (runAbort) { runActive=false; renderOverlay(); return; }
+      notice(e.message || "执行异常，请核对订单",true);
       pushLog(`运行出错：${String((e && e.message) || e)}`);
       runActive = false;
       reportStatus("failed");
@@ -524,7 +540,15 @@
 
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (!msg || !msg.type) return;
+    if (msg.type === "ORDER_PROGRESS" && runActive && msg.targetMs === uiTargetMs) {
+      uiStatus = "firing";
+      uiStats = msg.stats;
+      renderOverlay();
+      sendResponse({ok:true});
+      return true;
+    }
     if (msg.type === "RUNNER_START") {
+      if (runActive) { sendResponse({ok:false}); return true; }
       runFlow(msg);
       sendResponse({ ok: true });
       return true;
@@ -539,7 +563,7 @@
         ok: true,
         status: uiStatus,
         runActive,
-        targetMs: uiTargetMs,
+        targetMs: uiTargetMs, taskId,
         stats: uiStats,
         logs: uiLogs.slice(-50),
       });

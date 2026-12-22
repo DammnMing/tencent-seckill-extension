@@ -5,6 +5,7 @@
 // 4. 维护持久化状态与日志供 Popup 随时查看与导出
 
 import {
+  FLASH_SALE, DEFAULT_REGIONS, EXPECT_REAL_COST,
   ALARM_DRY_RUN,
   ALARM_WAKE,
   API_BASE,
@@ -32,6 +33,113 @@ import {
   resolveBlockState,
   resolveTargetMs,
 } from "./shared/utils.js";
+
+import { serialQueue, runOrders, submit } from "./shared/orders.js";
+
+const queueLog = serialQueue();
+const queueLaunch = serialQueue();
+let running = null;
+const stoppedIds = new Set();
+const frozen = config => ({...config, manualOnly:config.manualOnly === true, product:FLASH_SALE, ceiling:EXPECT_REAL_COST});
+async function signalStatus(status, message) {
+  const text = {idle:"",verify:"查单",success:"成功",manual:"手动",failed:"停止",armed:"预约"}[status];
+  if (text === undefined) return;
+  try {
+    await chrome.action.setBadgeText({text});
+    if (text && status !== "armed" && await chrome.permissions.contains({permissions:["notifications"]}))
+      await chrome.notifications.create({type:"basic",iconUrl:"icons/icon128.png",title:"腾讯云预约助手 · "+text,message});
+  } catch { /* 前台提示独立保留 */ }
+}
+async function stopForUser(msg, sender) {
+  const task = await getTask();
+  if (!task.id || task.id !== msg.taskId || task.targetMs !== msg.targetMs || task.tabId !== sender.tab?.id)
+    throw Error("任务已变更");
+  stoppedIds.add(task.id);
+  if (running) running.stopped = true;
+  await chrome.storage.local.set({handoffTarget:task.targetMs});
+  const record = (await history())[0];
+  const busy = running || unresolved(record) || (record?.targetMs === task.targetMs && record.status === "success");
+  if (!running) {
+    await saveTask({status:busy ? record.status === "success" ? "success" : "verify" : "manual",autoBlock:false});
+    await syncResourceBlocking();
+  }
+  return {ok:true,busy:Boolean(busy),reason:busy ? "停止后续提交，请等待结果并核对订单" : "已停止，可手动操作"};
+}
+const history = async () => (await chrome.storage.local.get("orderHistory")).orderHistory || [];
+const unresolved = r => r && !r.checked && ["pending", "verify"].includes(r.status);
+
+function orderStats(record) {
+  const regions = {};
+  let done = 0;
+  for (const a of record.attempts) {
+    const r = regions[a.region] ??= {sent:0,done:0};
+    r.sent++;
+    if (a.elapsedMs != null) { r.done++; done++; }
+    if (a.code === 1100136) r.sold = true;
+  }
+  const fired = record.attempts.length;
+  return {fired,done,inflight:fired-done,cap:1,regions,rtt:record.attempts.at(-1)?.elapsedMs};
+}
+
+async function runOfficial(msg, sender) {
+  if (running) throw Error("已有提交任务");
+  const run = running = { stopped: false, tabId: sender.tab?.id };
+  try {
+    const task = await getTask();
+    const records = await history();
+    if (!task.id || task.id !== msg.taskId || !task.snapshot || task.snapshot.manualOnly ||
+        stoppedIds.has(task.id) || (await chrome.storage.local.get("handoffTarget")).handoffTarget === task.targetMs)
+      throw Error("本场禁止自动提交");
+    if (!run.tabId || task.tabId !== run.tabId || task.targetMs !== msg.targetMs ||
+        !["waiting","preparing","firing"].includes(task.status) ||
+        records.some(r => unresolved(r) || r.targetMs === task.targetMs)) throw Error("任务已失效、重复或待核验");
+    const g = msg.goods;
+    if (g?.act_id !== FLASH_SALE.act_id || g.activity_id !== FLASH_SALE.activity_id ||
+        g.type !== FLASH_SALE.type || g.price?.real_cost !== task.snapshot.ceiling || g.price.real_cost !== EXPECT_REAL_COST ||
+        msg.start !== task.targetMs || !Number.isFinite(msg.offset)) throw Error("商品、价格或场次不符");
+    const auth = await getAuthCookies();
+    if (!auth.gtk) throw Error("未确认登录");
+    const config = task.snapshot;
+    const first = Number(config.regionId);
+    if (!DEFAULT_REGIONS.includes(first) || first !== msg.primary) throw Error("地域配置已变化");
+    const regions = config.rotate ? [first, ...DEFAULT_REGIONS.filter(x => x !== first && msg.verified?.includes(x))] : [first];
+    const tab = await chrome.tabs.get(run.tabId);
+    const win = await chrome.windows.get(tab.windowId);
+    const record = { groups:msg.groups, visibility:msg.visibility, handoffMs:Date.now() + msg.offset - task.targetMs, active:tab.active,
+      focused:win.focused, windowState:win.state, autoDiscardable:tab.autoDiscardable,
+      quotaSnapshot:msg.quota, syncMethod:msg.method, precheckMs:msg.precheckMs, targetMs: task.targetMs, session: task.sessionKey, offsetMs: msg.offset,
+      spreadMs: msg.spread, rttMs: msg.rtt, visible: msg.visible, qualified: true,
+      status: "waiting", attempts: [], reason: "等待开窗" };
+    const save = async () => {
+      await chrome.storage.local.set({ orderHistory: [record, ...records.slice(0, 29)] });
+      if (record.attempts.length && chrome.tabs.sendMessage) {
+        chrome.tabs.sendMessage(run.tabId,{type:"ORDER_PROGRESS",targetMs:task.targetMs,
+          stats:orderStats(record)}).catch(()=>{});
+      }
+    };
+    const current = await getTask();
+    if (run.stopped || stoppedIds.has(task.id) || current.id !== task.id || current.targetMs !== task.targetMs)
+      throw Error("已停止");
+    await save();
+    await saveTask({status:"firing", stats:null});
+    const anchor = Date.now()-performance.now();
+    const origin = task.targetMs - anchor - msg.offset;
+    const now = () => performance.now() - origin;
+    if (now() < -16000) throw Error("提交调度时间异常");
+    await runOrders({ record, regions, now, save, stopped: () => run.stopped || stoppedIds.has(task.id) || Math.abs(Date.now()-performance.now()-anchor)>100,
+      send: id => submit(id, auth.gtk), sleep: ms => new Promise(resolve => setTimeout(resolve, ms)) });
+    const count = record.attempts.length;
+    await signalStatus(record.status,record.reason);
+    await saveTask({status:record.status, stats:orderStats(record), autoBlock:false});
+    await syncResourceBlocking();
+    for (const a of record.attempts) {
+      await appendLog(`正式 #${record.attempts.indexOf(a)+1} T+${a.sentMs}ms 地域 ${a.region} HTTP ${a.http ?? "-"} 业务码 ${a.code ?? "-"} 耗时 ${a.elapsedMs}ms ${a.reason}`);
+    }
+    await appendLog("正式场次 " + record.session + "，提交 " + count + " 次，" + record.reason);
+
+    return {ok:true, record, stats:orderStats(record)};
+  } finally { running = null; }
+}
 
 const STORAGE_KEYS = {
   config: "tc_config",
@@ -88,9 +196,14 @@ async function getLogs() {
   return Array.isArray(res[STORAGE_KEYS.logs]) ? res[STORAGE_KEYS.logs] : [];
 }
 
-async function appendLog(line) {
+function appendLog(line) {
+  return queueLog(() => writeLog(line));
+}
+
+async function writeLog(line) {
   const text = line.startsWith("[") ? line : `[${formatCnTime(Date.now(), false)}] ${line}`;
   const logs = await getLogs();
+  if (text.includes("计时器模式") && logs.at(-1)?.slice(15) === text.slice(15)) return text;
   logs.push(text);
   while (logs.length > MAX_LOGS) logs.shift();
   await chrome.storage.local.set({ [STORAGE_KEYS.logs]: logs });
@@ -128,6 +241,13 @@ async function syncResourceBlocking() {
   const effectiveTask = dry && dry.active && dry.stage === "running"
     ? { ...task, autoBlock: true }
     : task;
+  if (!task.autoBlock) {
+    const { protectedTab } = await chrome.storage.session.get("protectedTab");
+    if (protectedTab) {
+      await chrome.tabs.update(protectedTab, {autoDiscardable:true}).catch(() => {});
+      await chrome.storage.session.remove("protectedTab");
+    }
+  }
   const blockState = resolveBlockState(config, effectiveTask);
   const dnr = await applyBlockingRules(blockState.enabled);
   return { ...blockState, dnr };
@@ -148,6 +268,20 @@ async function getAllAlarmsInfo() {
 
 async function reconcileArmedTask() {
   const task = await getTask();
+  if (task.status === "armed" && (!task.id || !task.snapshot)) {
+    // 旧版预约一律继承原自动模式，不改变时间和地域。
+    const snapshot = frozen({...await getConfig(),manualOnly:false});
+    await saveTask({id:crypto.randomUUID(),snapshot});
+  }
+  // 后台中断后仅恢复显示状态，绝不重放提交。
+  if (!running && task.status === "firing") {
+    const r = (await history())[0];
+    if (!running && r?.targetMs === task.targetMs) {
+      const status = unresolved(r) ? "verify" : r.status === "success" || r.checked === "建单" ? "success" : "failed";
+      await saveTask({status, autoBlock:false, stats:orderStats(r)});
+      await syncResourceBlocking();
+    }
+  }
   if (task.status !== "armed" || !task.targetMs) return { action: "ignore" };
   let alarm = null;
   try {
@@ -174,6 +308,8 @@ async function reconcileArmedTask() {
 }
 
 async function buildDiagnosticExport() {
+  await queueLog(() => {});
+  const records = await history();
   const [config, task, dry, logs, alarms] = await Promise.all([
     getConfig(),
     getTask(),
@@ -197,8 +333,9 @@ async function buildDiagnosticExport() {
     "=== 腾讯云抢购助手 诊断日志 ===",
     `导出时间 (UTC+8): ${formatCnTime(Date.now())}`,
     `扩展版本: ${manifest.version}`,
-    `配置: ${JSON.stringify(config)}`,
+    `配置: ${JSON.stringify({...config,activityUrl:config.activityUrl?.split(/[?#]/)[0]})}`,
     `任务: ${JSON.stringify({ status: task.status, autoBlock: task.autoBlock, targetMs: task.targetMs, sessionKey: task.sessionKey, tabId: task.tabId })}`,
+    ...records.map(r => `正式场次 ${formatCnTime(r.targetMs)}: ${JSON.stringify(r)}`),
     `演练: ${JSON.stringify(dry)}`,
     `闹钟列表: ${JSON.stringify(alarms)}`,
     `屏蔽判定: ${JSON.stringify(block)}`,
@@ -207,7 +344,8 @@ async function buildDiagnosticExport() {
     `最近 DNR 错误: ${lastDnrError || "无"}`,
     "=== 运行日志 ===",
   ];
-  return `${header.join("\n")}\n${logs.join("\n")}\n`;
+  const safeLogs = logs.map(line => line.replace(/订单号[=：: ]*[^，| ]+/g,"订单号[隐藏]"));
+  return `${header.join("\n")}\n${safeLogs.join("\n")}\n`;
 }
 
 async function getAuthCookies() {
@@ -313,7 +451,7 @@ async function testOnceOrder(regionId) {
     const msg = r && r.msg ? String(r.msg) : "";
     const orderNo = r && r.data && Array.isArray(r.data.deal_names) ? r.data.deal_names[0] : null;
     const desc = code === CODE_OK ? "下单成功（请立即去控制台取消订单，不要付款）" : (CODE_DESC[code] || "未识别返回码");
-    await appendLog(`试单（单发 1 条）: code=${code} ${desc}${orderNo ? ` 订单号=${orderNo}` : ""}${msg ? ` | ${msg}` : ""}`);
+    await appendLog(`试单返回码 ${code}`);
     return { ok: true, code, desc, msg, orderNo, priceText, priceMismatch };
   } catch (e) {
     return { ok: false, error: `请求失败: ${String((e && e.message) || e).slice(0, 100)}` };
@@ -335,7 +473,7 @@ async function waitTabComplete(tabId, timeoutMs = 20000) {
 }
 
 async function findOrOpenActivityTab(activityUrl, shouldReload = false) {
-  const tabs = await chrome.tabs.query({ url: "https://cloud.tencent.com/act/pro/*" });
+  const tabs = await chrome.tabs.query({ url: activityUrl.split("?")[0] + "*" });
   let tab = tabs[0] || null;
   if (!tab) {
     tab = await chrome.tabs.create({ url: activityUrl, active: true });
@@ -364,7 +502,26 @@ async function sendToTabWithRetry(tabId, msg, retries = 10) {
   return null;
 }
 
-async function launchTabRunner(config, targetMs, sessionKey) {
+function launchTabRunner(config, targetMs, sessionKey) {
+  return queueLaunch(async () => {
+    const task = await getTask();
+    if (task.status !== "armed" || task.targetMs !== targetMs) return false;
+    try {
+      const snapshot = task.snapshot || frozen(config);
+      const id = task.id || crypto.randomUUID();
+      await saveTask({snapshot,id});
+      return await prepareTab(snapshot, targetMs, sessionKey, id);
+    } catch {
+      await saveTask({status:"failed",autoBlock:false});
+      await syncResourceBlocking();
+      await signalStatus("failed","活动页准备失败，请查看官网");
+      await appendLog("活动页准备失败，已停止本场");
+      return false;
+    }
+  });
+}
+
+async function prepareTab(config, targetMs, sessionKey, id) {
   await saveTask({ status: "preparing", targetMs, sessionKey, autoBlock: true });
   await syncResourceBlocking();
   await appendLog(`唤醒活动页，自动开启屏蔽并准备执行 ${sessionKey} 场（目标 ${formatCnTime(targetMs)} UTC+8）`);
@@ -375,9 +532,18 @@ async function launchTabRunner(config, targetMs, sessionKey) {
     await appendLog("!! 打开活动页失败");
     return false;
   }
+  if ((await getTask()).targetMs !== targetMs) return false;
   await saveTask({ status: "preparing", tabId: tab.id, targetMs, sessionKey, autoBlock: true });
+  const win = await chrome.windows.get(tab.windowId);
+  if (tab.autoDiscardable) {
+    await chrome.storage.session.set({protectedTab:tab.id});
+    await chrome.tabs.update(tab.id, {autoDiscardable:false});
+  }
+  if (win.state === "minimized") await chrome.windows.update(win.id, {state:"normal"});
+  await chrome.windows.update(tab.windowId, {focused:true});
+  await appendLog("活动页就绪，窗口原状态 " + win.state + "，标签已丢弃 " + Boolean(tab.discarded));
   const ack = await sendToTabWithRetry(tab.id, {
-    type: "RUNNER_START",
+    type: "RUNNER_START", id,
     config,
     targetMs,
     sessionKey,
@@ -392,12 +558,16 @@ async function launchTabRunner(config, targetMs, sessionKey) {
 }
 
 async function armTask() {
-  await chrome.alarms.clear(ALARM_WAKE);
+  if (["armed","preparing","waiting","firing"].includes((await getTask()).status)) throw Error("已有预约");
   const config = await getConfig();
   const targetMs = resolveTargetMs(config.sessionMode, 0, Date.now());
+  if ((await chrome.storage.local.get("handoffTarget")).handoffTarget === targetMs) throw Error("本场已接管");
+  if ((await history()).some(r => r.targetMs === targetMs)) throw Error("本场已有提交记录，禁止重复预约");
+  await chrome.alarms.clear(ALARM_WAKE);
   const sessionKey = formatCnHHMM(targetMs);
   const wakeMs = targetMs - WAKE_LEAD_MS;
-  await saveTask({ status: "armed", targetMs, sessionKey, stats: null, lastResult: null });
+  await signalStatus("armed","已预约");
+  await saveTask({ id:crypto.randomUUID(), snapshot:frozen(config), status: "armed", targetMs, sessionKey, stats: null, lastResult: null });
   await appendLog(`已预约 ${formatCnTime(targetMs)} (UTC+8) 场次`);
 
   if (Date.now() >= wakeMs) {
@@ -454,9 +624,12 @@ async function startDryRun() {
 }
 
 async function cancelTask() {
+  if (running) running.stopped = true;
   await chrome.alarms.clear(ALARM_WAKE);
   await chrome.alarms.clear(ALARM_DRY_RUN);
   const [task, dry] = await Promise.all([getTask(), getDryRun()]);
+  if (task.id) stoppedIds.add(task.id);
+  if (running) running.stopped=true;
   const tabIds = new Set([task.tabId, dry.tabId].filter(Boolean));
   for (const tid of tabIds) {
     try {
@@ -466,11 +639,13 @@ async function cancelTask() {
   await saveTask({ status: "idle", targetMs: null, tabId: null, autoBlock: false });
   await saveDryRun({ active: false, stage: "idle", alarmAt: null, targetMs: null, tabId: null });
   await syncResourceBlocking();
+  await signalStatus("idle","");
   await appendLog("已取消预约/停止任务");
   return await getTask();
 }
 
 chrome.tabs.onRemoved.addListener(async (tabId) => {
+  if (running?.tabId === tabId) running.stopped = true;
   const [task, dry] = await Promise.all([getTask(), getDryRun()]);
   let changed = false;
   if (task.tabId === tabId && (task.status === "preparing" || task.status === "waiting" || task.status === "firing")) {
@@ -514,7 +689,42 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || !msg.type) return;
   (async () => {
+    if (["ARM_TASK","TEST_ONCE","START_DRY_RUN"].includes(msg.type) &&
+        (running || (await history()).some(unresolved))) throw Error("请先完成订单核验");
+    if (msg.type === "START_DRY_RUN" || msg.type === "TEST_ONCE") {
+      const task = await getTask();
+      if (["preparing","waiting","firing"].includes(task.status) ||
+          (task.status === "armed" && task.targetMs - Date.now() < WAKE_LEAD_MS + 90000))
+        throw Error("正式场次即将开始，暂不可演练或试单");
+    }
     switch (msg.type) {
+      case "TAKE_OVER":
+        sendResponse(await stopForUser(msg,sender));
+        break;
+      case "STOP_PRACTICE": {
+        const dry = await getDryRun();
+        if (!dry.active || dry.tabId !== sender.tab?.id) throw Error("演练已结束");
+        await saveDryRun({active:false,stage:"idle",tabId:null,alarmAt:null});
+        await syncResourceBlocking();
+        sendResponse({ok:true,reason:"演练已停止"});
+        break;
+      }
+      case "RUN_OFFICIAL":
+        sendResponse(await runOfficial(msg, sender));
+        break;
+      case "CHECKED": {
+        const records = await history();
+        const r = records[0];
+        if (sender.tab || running || !unresolved(r) || r.targetMs !== msg.targetMs ||
+            !["建单","无订单"].includes(msg.result)) throw Error("核验状态已变化");
+        r.checked = msg.result;
+        r.checkedAt = Date.now();
+        await chrome.storage.local.set({ orderHistory: records });
+        await saveTask({status:msg.result === "建单" ? "success" : "failed", autoBlock:false});
+        await syncResourceBlocking();
+        sendResponse({ok:true});
+        break;
+      }
       case "GET_STATE": {
         await reconcileArmedTask();
         const [config, task, dryRun, logs, alarms] = await Promise.all([
@@ -524,6 +734,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           getLogs(),
           getAllAlarmsInfo(),
         ]);
+        const record = (await history())[0];
+        if (running && record?.targetMs === task.targetMs) task.stats = orderStats(record);
         const effectiveTask = dryRun && dryRun.active && dryRun.stage === "running"
           ? { ...task, autoBlock: true }
           : task;
@@ -535,6 +747,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           alarms,
           block: resolveBlockState(config, effectiveTask),
           logs: logs.slice(-80),
+          record, running: Boolean(running),
         });
         break;
       }
@@ -619,7 +832,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         } else if (msg.dryRun) {
           // 演练事件只更新 tc_dryrun，绝不覆盖正式预约的 tc_task
           if (msg.kind === "STATUS") {
-            const done = msg.status === "success" || msg.status === "failed" || msg.status === "idle";
+            const done = msg.status === "success" || msg.status === "failed" || msg.status === "manual" || msg.status === "idle";
             await saveDryRun({
               active: !done,
               stage: done ? "idle" : "running",
@@ -631,17 +844,23 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         } else if (msg.kind === "PROGRESS") {
           await saveTask({ stats: msg.stats || null, status: msg.status || "firing" });
         } else if (msg.kind === "STATUS") {
+          const current = await getTask();
+          if (current.id !== msg.taskId || stoppedIds.has(current.id) || current.tabId !== sender.tab?.id || current.targetMs !== msg.targetMs || running) {
+            sendResponse({ok:false});
+            break;
+          }
           const patch = {
             status: msg.status,
             stats: msg.stats || null,
           };
           if (sender && sender.tab && sender.tab.id) patch.tabId = sender.tab.id;
           if (msg.result) patch.lastResult = msg.result;
-          if (msg.status === "success" || msg.status === "failed" || msg.status === "idle") {
+          if (msg.status === "success" || msg.status === "failed" || msg.status === "manual" || msg.status === "idle") {
             patch.autoBlock = false;
           }
           await saveTask(patch);
-          if (msg.status === "success" || msg.status === "failed" || msg.status === "idle") {
+          await signalStatus(msg.status,msg.status==="manual" ? "已到开场时间，请查看活动页" : "自动流程停止，请查看活动页");
+          if (msg.status === "success" || msg.status === "failed" || msg.status === "manual" || msg.status === "idle") {
             await syncResourceBlocking();
           }
         }

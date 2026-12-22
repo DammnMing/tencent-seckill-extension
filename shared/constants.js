@@ -52,60 +52,12 @@ export const TEST_REAL_COST = 10900;
 
 export const SECKILL_TIMES = ["10:00", "15:00"];
 
-export const RATE_LIMIT = 40;
-export const RATE_MS = Math.floor(1000 / RATE_LIMIT);
-export const INITIAL_BURST = 3;
-
-export const ADAPT_UP = 1.5;
-export const ADAPT_GAIN_MIN = 1.1;
-export const ADAPT_MIN_MS = 250;
-export const RTT_SAMPLES = 20;
-export const CAP_FLOOR = 8;
-export const CAP_CEIL = 64;
-
-export const PRE_FIRE_MULT = 2.0;
-export const PRE_FIRE_MIN_MS = 100;
-export const PRE_FIRE_MAX_MS = 900;
-export const ONE_WAY_FALLBACK_MS = 250;
-export const SLOW_RTT_WARN_MS = 400;
-export const PROBE_CAP = 5;
-export const PROBE_MS = 200;
-export const ADVANCE_MS = -2000;
-export const WARMUP_SECONDS = 20;
-export const QUIET_SECONDS = 15;
 export const WAKE_LEAD_MS = 180_000; // 开抢前 3 分钟唤醒/切到前台
-export const SOLD_OUT_CONFIRM = 3;
 
-export const SESSION_PROFILES = {
-  "10:00": {
-    poll_ms: 25,
-    duration: 10,
-    cap_start: 35,
-    cap_max: CAP_CEIL,
-    timeout_ms: 2000,
-    rate_ms: RATE_MS,
-    burst: INITIAL_BURST,
-  },
-  "15:00": {
-    poll_ms: 25,
-    duration: 12,
-    cap_start: 55,
-    cap_max: 55,
-    timeout_ms: 3000,
-    rate_ms: RATE_MS,
-    burst: 5,
-  },
-};
-
-export const DEFAULT_PROFILE = {
-  poll_ms: 25,
-  duration: 10,
-  cap_start: 30,
-  cap_max: CAP_CEIL,
-  timeout_ms: 2000,
-  rate_ms: RATE_MS,
-  burst: INITIAL_BURST,
-};
+export const DEFAULT_PROFILE = Object.freeze({
+  attempts: 3, windowMs: 10000, timeout_ms: 10000, waits: Object.freeze([1000, 2000])
+});
+export const SESSION_PROFILES = { "10:00": DEFAULT_PROFILE, "15:00": DEFAULT_PROFILE };
 
 export const CODE_OK = 0;
 export const CODE_NOT_STARTED = 1101001;
@@ -136,27 +88,27 @@ export const CODE_DESC = {
   [CODE_ALREADY_BOUGHT]: "相同实名主体已产生付费，不满足新用户条件（换账号才行）",
   [CODE_NO_QUALIFY]: "账号不满足本活动参与条件",
   [CODE_BAD_PARAM]: "商品参数不对（商品的规格约束变了）",
-  [CODE_RATE_LIMIT]: "访问频率限制（开抢瞬间大家都在抢），继续",
-  [CODE_BUSY]: "系统繁忙（开抢瞬间排队），继续",
-  [CODE_CONCURRENT]: "同账号有订单正在处理，继续",
+  [CODE_RATE_LIMIT]: "访问频率限制（开抢瞬间大家都在抢），本场停止",
+  [CODE_BUSY]: "系统繁忙（开抢瞬间排队），本场停止",
+  [CODE_CONCURRENT]: "同账号有订单正在处理，本场停止",
   [CODE_SOLD_OUT]: "商品已售罄（本场名额已经没了）",
   [CODE_FACE_VERIFY]: "账号需要人脸核身校验，先去认证才能下单",
   [CODE_NO_PERMISSION]: "账号没有创建实例的权限（子账号未授权 / 未实名 / 欠费）",
   [CODE_NOT_PAID]: "有同款未支付订单占着限购配额，先去控制台看订单",
   [-1]: "请求没发出去（网络断了或页面上下文异常）",
-  [-2]: "请求超时被主动放弃（释放槽位后继续发）",
+  [-2]: "请求超时被主动放弃（待核验）",
   1100105: "商品ID不存在（act_id 写错或活动已换）",
   600003: "regionId 不是合法地域值",
   401: "参数输入错误（必填项的值不合法）",
   400: "请求参数结构不对（缺字段/字段类型错）",
   500: "服务端内部异常",
-  [CODE_RATE_LIMIT_API]: "接口层限流（原话同 1100205），继续",
+  [CODE_RATE_LIMIT_API]: "接口层限流（原话同 1100205），本场停止",
 };
 
 export const ALARM_WAKE = "tc_seckill_wake";
 export const ALARM_DRY_RUN = "tc_seckill_dryrun";
 export const DRY_RUN_LEAD_MS = 10_000;
-export const DRY_RUN_COUNTDOWN_MS = 22_000;
+export const DRY_RUN_COUNTDOWN_MS = 60_000;
 export const DNR_RULE_ID = 9001;
 export const DNR_TRACKER_RULE_ID = 9002;
 export const DNR_ALL_RULE_IDS = [DNR_RULE_ID, DNR_TRACKER_RULE_ID];
@@ -173,6 +125,7 @@ export const BLOCKED_TRACKER_DOMAINS = [
   "rumt-zh.com",
 ];
 export const DEFAULT_CONFIG = {
+  manualOnly: false,
   rotate: true,
   regionId: 8,
   sessionMode: "auto", // "auto" | "10:00" | "15:00"

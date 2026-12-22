@@ -1,4 +1,7 @@
-﻿# 腾讯云服务器抢购助手（Chrome MV3 插件版 v1.0.4）
+﻿# 腾讯云服务器抢购助手（Chrome MV3 插件版 v1.0.7 测试版）
+
+> [!CAUTION]
+> **测试版本提示**：**v1.0.7 为测试版本，未经真实交易验证。** 自动预约、双轮校时、订单核验为实验功能，可能存在未知问题；如需稳定版，请继续使用上一个正式版 **[v1.0.4](https://github.com/DammnMing/tencent-seckill-extension/releases/tag/v1.0.4)**。
 
 > [!WARNING]
 > **重要责任声明**：本项目属于涉及自动化下单的敏感类工具，**仅供个人学习与技术交流使用**。严禁用于商业倒卖、批量刷单、恶意攻击或破坏平台正常秩序。使用本工具可能违反目标平台活动规则，由此导致的**限流、取消资格、账号受限、订单异常或任何直接/间接损失，均由使用者自行承担**，作者及贡献者不承担任何责任。
@@ -9,8 +12,8 @@
 
 ## 直接下载
 
-- **v1.0.4 便携版（推荐）**：[点击直接下载 tencent-seckill-extension-v1.0.4.zip](https://github.com/DammnMing/tencent-seckill-extension/releases/download/v1.0.4/tencent-seckill-extension-v1.0.4.zip)
-- 全部版本：[Releases](https://github.com/DammnMing/tencent-seckill-extension/releases)
+- **v1.0.4 正式版（稳定推荐）**：[点击直接下载 tencent-seckill-extension-v1.0.4.zip](https://github.com/DammnMing/tencent-seckill-extension/releases/download/v1.0.4/tencent-seckill-extension-v1.0.4.zip)
+- 全部版本（含后续 pre-release 测试版）：[Releases](https://github.com/DammnMing/tencent-seckill-extension/releases)
 
 ## 3 步安装（解压即用）
 
@@ -35,21 +38,29 @@
    - 抢购期间保持浏览器打开、电脑不要休眠即可。
 5. **导出日志**：插件弹窗和活动页右下角悬浮面板都能一键导出诊断日志（**对外发 Issue 时请先删除订单号、账号等个人隐私信息**）。
 
+## v1.0.7 测试版改动说明
+
+- **默认自动提交与预约锁定**：预约锁定时间、地域和 38 元商品；仅提醒模式不会提交。
+- **双轮校时（实验功能）**：唤醒后校时 4 次，约开场前 45 秒复校 3 次；每轮至少两个低延时样本且极差不超过 100ms，复校异常或矛盾时按保护策略处理。
+- **后台串行提交与低频策略**：正式预约在开场前约 15 秒交给后台等待校准时间，10 秒窗口内最多 3 次；收到限流或繁忙立即停止，仅明确尚未开始或售罄且有已核价备选地域时有限重试。
+- **异常接管与订单核验（实验功能）**：超时、响应不明确或处理中会拦截后续预约，需在控制台核对全部订单和待支付订单后再标记；「高级设置」可选授权桌面通知。
+- **独立只读演练与诊断日志**：演练不真下单、不影响正式预约；导出包含最近 30 场交接记录（`handoffMs`、`intentMs`、`sentMs`、`elapsedMs` 等）。
+
 ## 本地开发与测试
 
 ```bash
-node --test tests/run_tests.mjs
+node --test tests/run_tests.mjs tests/orders.mjs
 ```
 
 ## 目录说明
 
-- `manifest.json`：扩展清单（v1.0.4）
+- `manifest.json`：扩展清单（v1.0.7 测试版）
 - `background.js`：后台定时唤醒、闹钟自检、屏蔽规则、只读登录校验与试单
-- `shared/`：配置常量与公共计算工具（含 UTC+8 场次计算、对时提前量、屏蔽规则）
-- `page/main_world.js`：网页内对时、查场次、预检、防降频独立计时与发车核心
+- `shared/`：配置常量与公共计算工具（含 UTC+8 场次计算、低频提交策略、订单核验、屏蔽规则）
+- `page/main_world.js`：网页内对时、查场次、预检与只读预览
 - `content/overlay.js`：活动页右下角悬浮状态条与倒计时调度
 - `popup/`：工具栏快捷控制面板
-- `tests/`：Node 零依赖单元测试
+- `tests/`：Node 零依赖单元测试（含 `run_tests.mjs`、`orders.mjs`）
 - `icons/`：插件图标
 
 ## 海报预览
