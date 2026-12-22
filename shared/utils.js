@@ -1,18 +1,11 @@
 // 纯工具函数（无浏览器 DOM 依赖，可直接在 Node 中单元测试）
 
 import {
-  ADAPT_GAIN_MIN,
-  ADAPT_UP,
   BLOCKED_RESOURCE_TYPES,
   BLOCKED_TRACKER_DOMAINS,
-  CAP_FLOOR,
   DEFAULT_PROFILE,
   DNR_RULE_ID,
   DNR_TRACKER_RULE_ID,
-  ONE_WAY_FALLBACK_MS,
-  PRE_FIRE_MAX_MS,
-  PRE_FIRE_MIN_MS,
-  PRE_FIRE_MULT,
   REGION_NAMES,
   SECKILL_TIMES,
   SESSION_PROFILES,
@@ -73,40 +66,6 @@ export function median(xs) {
   if (!vals.length) return null;
   const mid = Math.floor(vals.length / 2);
   return vals.length % 2 ? vals[mid] : (vals[mid - 1] + vals[mid]) / 2;
-}
-
-export function calcPreFire(rttMs) {
-  const oneWay = !rttMs ? ONE_WAY_FALLBACK_MS : Number(rttMs) / 2;
-  return Math.min(PRE_FIRE_MAX_MS, Math.max(PRE_FIRE_MIN_MS, oneWay * PRE_FIRE_MULT));
-}
-
-export function calcCap(capNow, rttMed, prev, capMax, capFloor = CAP_FLOOR, capSafe = null) {
-  const floor = Math.trunc(capFloor);
-  let maxC = Math.trunc(capMax);
-  let cur = Math.trunc(capNow);
-  if (Number.isNaN(cur) || Number.isNaN(maxC)) return [floor, "keep"];
-  cur = Math.max(floor, Math.min(maxC, cur));
-  if (!rttMed) return [cur, "keep"];
-
-  if (!prev) {
-    if (cur >= maxC) return [cur, "hold"];
-    return [Math.min(maxC, Math.max(cur + 1, Math.trunc(cur * ADAPT_UP))), "probe"];
-  }
-
-  const prevCap = Math.max(1, Number(prev[0]));
-  const prevRtt = Math.max(1, Number(prev[1] || rttMed));
-  const curRtt = Math.max(1, Number(rttMed));
-  if (prevCap >= cur) return [cur, "hold"];
-
-  const gain = (cur / curRtt) / (prevCap / prevRtt);
-  if (gain >= ADAPT_GAIN_MIN) {
-    if (cur >= maxC) return [maxC, "hold"];
-    return [Math.min(maxC, Math.max(cur + 1, Math.trunc(cur * ADAPT_UP))), "up"];
-  }
-  const safe = capSafe === null || capSafe === undefined
-    ? floor
-    : Math.max(floor, Math.min(maxC, Math.trunc(capSafe)));
-  return [Math.max(floor, Math.min(Math.trunc(prevCap), safe)), "saturated"];
 }
 
 export function sessionProfile(targetTime) {

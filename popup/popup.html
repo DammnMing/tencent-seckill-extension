@@ -29,9 +29,15 @@
 
   <section class="card">
     <div class="field">
+      <label class="label" for="mode">购买方式</label>
+      <select id="mode"><option value="auto">自动提交（不付款）</option><option value="manual">仅提醒，手动购买</option></select>
+    </div>
+    <div class="field">
       <label class="label" for="regionSelect">地域策略</label>
       <select id="regionSelect">
-        <option value="rotate">三地轮动并发（上海/北京/广州，推荐）</option>
+        <option value="rotate">售罄后切换（上海优先）</option>
+        <option value="rotate8">售罄后切换（北京优先）</option>
+        <option value="rotate1">售罄后切换（广州优先）</option>
         <option value="4">只抢上海</option>
         <option value="8">只抢北京</option>
         <option value="1">只抢广州</option>
@@ -42,20 +48,30 @@
       <label class="label" for="sessionSelect">场次选择（北京时间 UTC+8）</label>
       <select id="sessionSelect">
         <option value="auto">自动等待最近场次（10:00 / 15:00）</option>
-        <option value="10:00">10:00 场（推荐，35→64 / 突发3 / 10s）</option>
-        <option value="15:00">15:00 场（55 / 突发5 / 12s）</option>
+        <option value="10:00">10:00 场</option>
+        <option value="15:00">15:00 场</option>
       </select>
     </div>
 
     <details class="advanced">
-      <summary>高级：活动页地址</summary>
+      <summary>高级设置</summary>
+      <button class="btn sm" id="notify">开启结果通知（可选）</button>
       <input id="activityUrl" type="url" placeholder="https://cloud.tencent.com/act/pro/..." />
       <div class="hint">换活动页时改这里即可，商品 id 运行时自动发现。</div>
     </details>
 
-    <div class="meta-line" id="targetInfo">当前未预约场次 · 限速 40 条/秒</div>
+    <div class="meta-line" id="targetInfo">当前未预约场次 · 每场最多 3 次，限流即停</div>
   </section>
 
+  <section class="card hidden" id="summary">
+    <div id="outcome"></div>
+    <a href="https://console.cloud.tencent.com/expense/order" target="_blank" rel="noopener">前往腾讯云订单管理</a>
+    <div id="verify" class="hidden">
+      请核对全部订单及待支付订单，确认后解除拦截。
+      <button class="btn sm" id="found">确认已建单</button>
+      <button class="btn sm" id="absent">确认无订单</button>
+    </div>
+  </section>
   <div class="actions">
     <button id="btnArm" class="btn primary">开始预约抢购</button>
     <button id="btnCancel" class="btn danger hidden">停止 / 取消预约</button>

@@ -9,14 +9,10 @@ import {
   CODE_ALREADY_BOUGHT,
   CODE_NO_PERMISSION,
   DEFAULT_REGIONS,
-  RATE_LIMIT,
-  RATE_MS,
   SESSION_PROFILES,
 } from "../shared/constants.js";
 import {
   buildBlockingRules,
-  calcCap,
-  calcPreFire,
   cnToEpochMs,
   evaluateArmedTask,
   findNearestTimeMs,
@@ -118,11 +114,7 @@ test("manifest.json references valid files", () => {
 
 test("constants sanity matches core strategy", () => {
   assert.deepEqual(DEFAULT_REGIONS, [4, 8, 1]);
-  assert.equal(RATE_LIMIT, 40);
-  assert.equal(RATE_MS, 25);
-  assert.equal(SESSION_PROFILES["10:00"].cap_start, 35);
-  assert.equal(SESSION_PROFILES["15:00"].cap_start, 55);
-  assert.equal(SESSION_PROFILES["15:00"].burst, 5);
+  assert.equal(SESSION_PROFILES["10:00"].attempts, 3);
 });
 
 test("shared utils: gtk, loginState, qualifyBlocked, math, timezone", () => {
@@ -138,14 +130,7 @@ test("shared utils: gtk, loginState, qualifyBlocked, math, timezone", () => {
   assert.equal(qualifyBlocked(null), false);
   assert.equal(median([30, null, 10, 20]), 20);
   assert.equal(median([40, 10, 20, 30]), 25);
-  assert.equal(calcPreFire(null), 500);
-  assert.equal(calcPreFire(20), 100);
-  assert.equal(calcPreFire(64), 100); // 真实网络往返 64ms -> 提前量收紧到 100ms
-  assert.equal(calcPreFire(5000), 900);
-  assert.deepEqual(calcCap(35, 100, null, 64, 8, 35), [52, "probe"]);
-  assert.deepEqual(calcCap(64, 500, [45, 200], 64, 8, 35), [35, "saturated"]);
-  assert.deepEqual(calcCap(64, 500, [64, 500], 64, 8, 35), [64, "hold"]);
-  assert.equal(sessionProfile("15:00").timeout_ms, 3000);
+  assert.equal(sessionProfile("15:00").timeout_ms, 10000);
   assert.equal(regionName("4"), "上海");
   assert.equal(fmtPrice({ real_cost: 3800, total_cost: 78000 }), "活动价 38.00 元 / 日常价 780.00 元");
   assert.ok(CODE_ALREADY_BOUGHT === 1100106 && CODE_NO_PERMISSION === 600026);
@@ -164,111 +149,6 @@ test("main_world: pickCsrfHeader supports Headers, array, plain object", () => {
   assert.equal(api.pickCsrfHeader({ "X-Csrf-Token": "h3" }), "h3");
   assert.equal(api.pickCsrfHeader({ authorization: "none" }), null);
   assert.equal(api.ensureCsrf(true), gtkOf("@test123"));
-});
-
-test("main_world: continuous token bucket preserves remainder under jitter", async () => {
-  const { api, fetchCalls, advance } = loadMainWorld();
-  const engine = api.createFireEngine();
-  const base = {
-    url: "https://act-api.cloud.tencent.com/dianshi/do-goods",
-    activity_id: 1,
-    act_id: 2,
-    type: "lighthouse_v5",
-    goods_param: { regionId: 8 },
-    regions: [4, 8, 1],
-    sold_code: 1100136,
-    sold_confirm: 3,
-    ok: 0,
-    noretry: [1100106],
-    preview: 0,
-    ramped: true,
-    cap: 55,
-    batch: 55,
-    rate_ms: 25,
-    burst: 5,
-    timeout_ms: 2000,
-    reset: true,
-    stop: false,
-  };
-  engine.step(base);
-  assert.equal(fetchCalls.length, 5);
-  await flush();
-
-  const deltas = [17, 33, 21, 19, 35, 20, 30, 25, 18, 32, 22, 28, 20, 30, 25, 25]; // sum=400ms => +16
-  for (const d of deltas) {
-    advance(d);
-    engine.step({ ...base, reset: false });
-    await flush();
-  }
-  assert.equal(fetchCalls.length, 21);
-});
-
-test("main_world: probe->ramped burst switch, sold-out debounce, catch accounting, reset", async () => {
-  const { api, fetchCalls, nextResponses, advance } = loadMainWorld();
-  const engine = api.createFireEngine();
-  const probe = {
-    url: "https://act-api.cloud.tencent.com/dianshi/do-goods",
-    activity_id: 1,
-    act_id: 2,
-    type: "lighthouse_v5",
-    goods_param: { regionId: 8 },
-    regions: [4],
-    sold_code: 1100136,
-    sold_confirm: 3,
-    ok: 0,
-    noretry: [1100106],
-    preview: 1,
-    ramped: false,
-    cap: 5,
-    batch: 1,
-    rate_ms: 0,
-    burst: 3,
-    timeout_ms: 2000,
-    reset: true,
-    stop: false,
-  };
-  engine.step(probe);
-  await flush();
-  advance(200);
-  engine.step({ ...probe, reset: false, ramped: true, preview: 0, cap: 35, batch: 35, rate_ms: 25, burst: 3 });
-  await flush();
-  assert.deepEqual(fetchCalls.map((c) => c.preview), [1, 0, 0, 0]);
-
-  // Reset and test sold-out debounce + catch accounting
-  const base = { ...probe, ramped: true, preview: 0, cap: 10, batch: 1, rate_ms: 0, burst: 1 };
-  nextResponses.push({ code: 1100136, msg: "sold1" });
-  let r = engine.step({ ...base, reset: true });
-  await flush();
-  r = engine.step({ ...base, reset: false, poll_only: true });
-  assert.equal(r.regions[4].sold, false);
-  const firstAt = r.regions[4].sold_at;
-
-  nextResponses.push({ code: 1100205, msg: "busy" });
-  r = engine.step({ ...base, reset: false });
-  await flush();
-  r = engine.step({ ...base, reset: false, poll_only: true });
-  assert.equal(r.regions[4].sold_hits, 0);
-
-  nextResponses.push({ code: 1100136, msg: "sold2" });
-  engine.step({ ...base, reset: false });
-  await flush();
-  const abortErr = new Error("aborted");
-  abortErr.name = "AbortError";
-  nextResponses.push({ __reject: abortErr });
-  engine.step({ ...base, reset: false });
-  await flush();
-  nextResponses.push({ code: 1100136, msg: "sold3" });
-  engine.step({ ...base, reset: false });
-  await flush();
-  nextResponses.push({ code: 1100136, msg: "sold4" });
-  engine.step({ ...base, reset: false });
-  await flush();
-  r = engine.step({ ...base, reset: false, poll_only: true });
-  assert.equal(r.regions[4].sold, true);
-  assert.equal(r.regions[4].sold_at, firstAt);
-  assert.equal(r.regions[4].sent, r.regions[4].done);
-  assert.equal(r.regions[4].codes[-2], 1);
-  assert.equal(r.fatal, 1100136);
 });
 
 test("resource blocking rules and manual/auto state resolution", () => {
@@ -331,32 +211,76 @@ test("evaluateArmedTask detects missing, drifted, late, expired, and healthy ala
   );
 });
 
-test("main_world: dryRun hard-locks preview=1 even when caller passes preview=0", async () => {
+test("演练只发一次 preview=1，页面无正式提交入口", async () => {
   const { api, fetchCalls } = loadMainWorld();
-  const engine = api.createFireEngine();
-  engine.step({
-    url: "https://act-api.cloud.tencent.com/dianshi/do-goods",
-    activity_id: 1,
-    act_id: 2,
-    type: "lighthouse_v5",
-    goods_param: { regionId: 8 },
-    regions: [4, 8, 1],
-    sold_code: 1100136,
-    sold_confirm: 3,
-    ok: 0,
-    noretry: [1100106],
-    dryRun: true,
-    preview: 0,
-    ramped: true,
-    cap: 5,
-    batch: 5,
-    rate_ms: 0,
-    burst: 5,
-    timeout_ms: 2000,
-    reset: true,
-    stop: false,
-  });
-  await flush();
-  assert.ok(fetchCalls.length >= 1);
-  assert.ok(fetchCalls.every((c) => c.preview === 1));
+  await api.warmup({act_id:1,activity_id:1});
+  assert.deepEqual(fetchCalls.map(c=>c.preview), [1]);
+  assert.equal(api.startPurchase, undefined);
+});
+
+test("模拟页面从 T−180s 到静默交接，正式场无预览，演练无正式交接", async () => {
+  for (const mode of ["auto","dry","manual","conflict","fallback"]) {
+    const dryRun=mode==="dry";
+    const targetMs=Date.parse("2026-12-22T10:00:00+08:00");
+    let now=targetMs-180000, onPage, onTab;
+    const events=[], commands=[];
+    const el={addEventListener(){},classList:{toggle(){}},textContent:""};
+    const shadow={getElementById:()=>el};
+    const w={
+      location:{origin:"https://cloud.tencent.com"},
+      addEventListener:(_,fn)=>{onPage=fn},
+      postMessage:msg=>{
+        commands.push(msg.cmd);
+        const replies={
+          SYNC_TIME:{ok:mode!=="fallback"||msg.samples===4,offsetMs:mode==="conflict"&&msg.samples===3?850:697,spread:12,bestRtt:80},
+          DISCOVER:{goods:{act_id:1,price:{real_cost:3800}},session:{start:"2026-12-22 10:00:00"}},
+          CHECK_QUALIFY:{ok:true,user_available:1,idcard_available:1}, WARMUP:{code:1101001}
+        };
+        onPage({source:w,data:{source:"TC_SECKILL_MAIN",kind:"REPLY",id:msg.id,ok:true,data:replies[msg.cmd]}});
+      }
+    };
+    const runtime={onMessage:{addListener:fn=>{onTab=fn}},sendMessage:async m=>{
+      events.push({...m,at:now});
+      return {ok:true,record:{status:"failed",attempts:[],reason:"模拟完成"},stats:{regions:{}}};
+    }};
+    vm.runInNewContext(fs.readFileSync(new URL("../content/overlay.js",import.meta.url),"utf8"),{
+      window:w,document:{body:{appendChild(){}},createElement:()=>({attachShadow:()=>shadow}),addEventListener(){}},
+      chrome:{runtime},Date:class extends Date{static now(){return now}},performance:{now:()=>now},
+      setInterval(){},clearInterval(){},clearTimeout(){},setTimeout(fn,ms){
+        if(ms<=2000 || ms===15000 && fn.length===1){now+=ms;queueMicrotask(fn)}
+      }
+    });
+    onTab({type:"RUNNER_START",id:"mock",config:{regionId:8,rotate:true,product:{act_id:1},manualOnly:mode==="manual"},targetMs,sessionKey:"10:00",dryRun},{},()=>{});
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(commands.filter(c=>c==="CHECK_QUALIFY").length,1);
+    assert.equal(commands.filter(c=>c==="WARMUP").length,Number(dryRun));
+    const calls=events.filter(e=>e.type==="RUN_OFFICIAL");
+    assert.equal(commands.filter(c=>c==="SYNC_TIME").length,2);
+    if(mode==="manual") assert.ok(events.some(e=>e.status==="manual"));
+    assert.equal(calls.length,Number(mode==="auto"||mode==="fallback"),JSON.stringify(events.slice(-2)));
+    if(calls.length){
+      assert.equal(calls[0].start,targetMs);
+      assert.ok(Math.abs(calls[0].at+697-targetMs+15000)<50);
+    }
+  }
+});
+
+test("校时仅采纳低延时组，拒绝离散或缺失样本",async()=>{
+  const env=loadMainWorld({AbortSignal});
+  env.nextResponses.push(...[1700,1720,1710,1705,1900,1700].map(data=>({code:0,data})));
+  const first=await env.api.syncTime(4);
+  assert.equal(first.ok,true);
+  assert.equal(first.offsetMs,708);
+  const second=await env.api.syncTime(3);
+  assert.equal(second.ok,false);
+  assert.equal(second.samples.length,3);
+  assert.equal(second.samples[2].ok,false);
+});
+test("地域快照区分数值零、缺失和结构不完整",async()=>{
+  const env=loadMainWorld();
+  env.nextResponses.push({code:0,data:[{quota:{8:{a:{available:0}},4:{},1:{a:{available:1},b:{}}}}]});
+  const q=await env.api.checkQualify({activity_id:1,act_id:1},[8,4,1]);
+  assert.equal(q.quota[8],0);
+  assert.equal(q.quota[4],null);
+  assert.equal(q.quota[1],null);
 });

@@ -20,6 +20,7 @@ jobs:
           node --check content/overlay.js
           node --check popup/popup.js
           node --check shared/constants.js
+          node --check shared/orders.js
           node --check shared/utils.js
       - name: Run unit tests
-        run: node --test tests/run_tests.mjs
+        run: node --test tests/run_tests.mjs tests/orders.mjs
